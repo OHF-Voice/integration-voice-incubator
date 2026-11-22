@@ -1,0 +1,30 @@
+ask_question:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: voice_incubator
+    question:
+      example: "The garage door is still open. Should I close it?"
+      selector:
+        text:
+    answers:
+      example: |
+        - id: "yes"
+          sentences: ["yes", "sure", "close it"]
+        - id: "no"
+          sentences: ["no", "leave it"]
+      selector:
+        object:
+    preannounce:
+      default: true
+      selector:
+        boolean:
+    timeout:
+      default: 30
+      selector:
+        number:
+          min: 1
+          max: 300
+          unit_of_measurement: seconds
