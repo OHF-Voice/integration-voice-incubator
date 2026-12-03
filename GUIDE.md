@@ -362,9 +362,10 @@ group -- Climate, Covers and locks, Date and time, Lights and switches,
 Lists, Music, People, Reminders and calendar, Satellites, Scenes and scripts,
 Sensors, Timers and alarms, Weather -- with the ones you made from scratch
 first, under **Custom**, and the skills last, under **Questions**. A command from the library
-stays in its section when you change it, rename it or duplicate it. A new
-home starts with the library's **What time is it**, **What's the date**
-and **Never mind**; deleted, they stay deleted.
+stays in its section when you change it, rename it or duplicate it. Each
+language starts with the library's **What time is it**, **What's the
+date** and **Never mind**, added the first time the app runs in it;
+deleted, they stay deleted.
 
 **Add**, on Whole Home's Commands or an area's, adds to that place: the
 library's commands and skills -- search them, or show one group (the same
@@ -1096,6 +1097,16 @@ heard (`announce: "Dinner is ready"`, `announce: "{{ slots.message }}"`), and
 connect the intercom (`intercom: connect`, with an area to listen for). Both
 need the satellites' firmware to be recent: the intercom says so when it
 isn't. Announcements are said in each satellite's voice.
+
+## Repeat that
+
+**Repeat that**, in the library's **Satellites** group: "repeat that", "say
+that again", "what did you say", "come again", "pardon". The satellite says
+again what it said last -- an answer, an announcement, a timer -- or "I
+haven't said anything yet." when it has said nothing since the app started.
+It's heard said whole only: "repeat" alone is the music's **Repeat**. A
+command of your own does it with `repeat: last`; its responses see
+`result.said`.
 
 ## Do not disturb
 
