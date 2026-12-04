@@ -112,10 +112,7 @@ class TimerLists:
         self._lock = asyncio.Lock()
 
     def area_of(self, satellite: Satellite) -> str | None:
-        device = dr.async_get(self.hass).async_get_device_by_identifier(
-            (DOMAIN, satellite.id), self.satellites.entry.entry_id
-        )
-        return device.area_id if device is not None else None
+        return self.satellites.area_of(satellite)
 
     def entity_id(self, satellite: Satellite) -> str | None:
         """The list the satellite uses: its area's, else its own."""
