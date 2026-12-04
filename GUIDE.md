@@ -14,13 +14,13 @@ satellite:
   integrations. The new device starts in the ESPHome device's area, and has its
   own from then on. Deleted while its satellite is away, the device stays
   deleted until the satellite connects again.
-- a **timer list** (`voice_timer_list.<satellite>_timers`) holding its
+- a **timer list** (`timer_list.<satellite>_timers`) holding its
   timers -- while it is in no area;
 - a **Timer ringing** switch (`switch.<satellite>_timer_ringing`), as the
   Voice PE's own firmware has (see [Timers](#timers)).
 
 and each area a satellite is in a **timer list** every satellite there
-shares (`voice_timer_list.<area>_timers`, in the area), a **do not disturb** switch
+shares (`timer_list.<area>_timers`, in the area), a **do not disturb** switch
 (`switch.<area>_do_not_disturb`; see [Do not disturb](#do-not-disturb)) and
 a **night mode** switch (`switch.<area>_night_mode`; see
 [Night mode](#night-mode)).
@@ -807,11 +807,23 @@ the button, or "Okay Nabu") on any one stops them all. A satellite in no area
 has a list of its own. Moving a satellite into an area loses the timers on
 its own list.
 
-Automations can follow timers with the `voice_incubator.timer_created`,
-`timer_finished`, `timer_paused`, `timer_unpaused`, `timer_time_changed` and
-`timer_cancelled` triggers -- targeting an area's list, or the area -- and
-act on them with the `voice_timer_list.*` actions (`create_timer`,
-`cancel_timer`, `get_timers` ...).
+The timer lists are Home Assistant's own (**Timer list** entities), so its
+timers card shows them and can add, pause, cancel or remove a timer there.
+Removing a timer that is ringing stops the ringing. Automations can follow
+timers with Home Assistant's `timer_list.timer_created`, `timer_finished`,
+`timer_paused`, `timer_unpaused`, `timer_time_changed` and `timer_cancelled`
+triggers -- targeting an area's list, or the area -- and act on them with the
+`timer_list.*` actions (`create_timer`, `cancel_timer`, `get_timers` ...).
+Home Assistant's own Assist finds these timers too ("how long is left on the
+pizza timer?" from your phone), by area.
+
+Before Home Assistant 2026.12 had timer lists, the integration brought its
+own: `voice_timer_list.*` entities, actions and the `voice_incubator.timer_*`
+triggers. Updating the integration moves the lists to `timer_list.*` with the
+same names and areas (`voice_timer_list.kitchen_timers` is now
+`timer_list.kitchen_timers`). The `voice_incubator.timer_*` triggers still
+work, on the old names too, until a later release: change automations to the
+`timer_list.timer_*` ones, and `voice_timer_list.*` actions to `timer_list.*`.
 
 ## Music
 

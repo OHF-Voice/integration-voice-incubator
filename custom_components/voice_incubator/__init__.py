@@ -1,18 +1,15 @@
 """Voice Incubator: the voice_incubator app's satellites, and their timers.
 
 The app registers each satellite it serves over the websocket API
-(``voice_incubator/satellites/sync``). Each becomes a device -- the satellite's
-ESPHome device when it has one, matched by MAC, so both share one area -- with a
-``voice_timer_list`` entity holding its timers. The app starts, matches and
-rings those timers; automations can follow them with the ``voice_incubator.timer_*``
-triggers.
+(``voice_incubator/satellites/sync``). Each becomes a device with its own area
+(at first its ESPHome device's, matched by MAC), and uses its area's timer list -- Home Assistant's ``timer_list`` entity --
+or, in no area, one of its own (timer_list.py). The app starts, matches and
+rings those timers; automations follow them with Home Assistant's
+``timer_list.timer_*`` triggers (``voice_incubator.timer_*`` too, for a
+release: trigger.py).
 
 Each satellite's player in Music Assistant -- its Sendspin client's, found by
 MAC in Music Assistant's own player data -- comes back with it.
-
-``voice_timer_list`` is the timer_list entity platform (not yet merged into
-Home Assistant), renamed so it cannot clash with it, and provided by this
-integration.
 
 The app runs Home Assistant's intents through it (``voice_incubator/intent/handle``)
 as Assist does -- only on entities exposed to Assist, unless the app names
@@ -51,16 +48,14 @@ from .const import DOMAIN
 from .satellites import DATA_APP, Satellites, VoiceIncubatorConfigEntry
 from .streams import async_register as async_register_streams
 from .switch import describe as describe_switches
-from .timer_list import async_setup_timer_lists
-from .timer_list_const import DATA_COMPONENT
+from .timer_list import migrate as migrate_timer_lists
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-PLATFORMS = [Platform.SWITCH]
+PLATFORMS = [Platform.SWITCH, Platform.TIMER_LIST]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Set up the timer list entity component and the websocket API."""
-    await async_setup_timer_lists(hass, config)
+    """Set up the websocket API."""
     websocket_api.async_register_command(hass, websocket_sync_satellites)
     websocket_api.async_register_command(hass, websocket_list_satellites)
     websocket_api.async_register_command(hass, websocket_subscribe_satellites)
@@ -73,23 +68,18 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: VoiceIncubatorConfigEntry) -> bool:
-    """Set up the satellites, their timer lists and their areas' do not
-    disturb switches."""
+    """Set up the satellites, their timer lists and their switches."""
     satellites = Satellites(hass, entry)
     await satellites.async_load()
     entry.runtime_data = satellites
-    # Loads this integration's voice_timer_list platform for the entry.
-    if not await hass.data[DATA_COMPONENT].async_setup_entry(entry):
-        return False
+    migrate_timer_lists(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: VoiceIncubatorConfigEntry) -> bool:
     """Unload the timer lists (their timers are lost) and the switches."""
-    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        return False
-    return await hass.data[DATA_COMPONENT].async_unload_entry(entry)
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
 async def async_remove_config_entry_device(

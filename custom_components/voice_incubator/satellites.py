@@ -1,9 +1,9 @@
 """The satellites the voice_incubator app serves, as Home Assistant devices.
 
 The app registers each satellite it connects to. A satellite becomes a device
-of this integration, and uses its area's voice_timer_list for its timers --
+of this integration, and uses its area's timer list for its timers --
 every satellite there shares it -- or, in no area, one of its own
-(voice_timer_list.py). Home Assistant no longer merges devices across
+(timer_list.py). Home Assistant no longer merges devices across
 integrations, so a satellite that is also an ESPHome device is two devices;
 the new one starts in the ESPHome device's area and has its own from then on.
 Satellites are remembered across restarts, so their timer lists exist before
@@ -33,7 +33,7 @@ from .const import DOMAIN, MANUFACTURER, MODEL, STORAGE_KEY, STORAGE_VERSION
 from .music import music_player_for
 
 if TYPE_CHECKING:
-    from .voice_timer_list import TimerLists
+    from .timer_list import TimerLists
 
 _MAC = re.compile(r"^[0-9a-f]{12}$")
 
@@ -81,7 +81,7 @@ class Satellites:
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._satellites: dict[str, Satellite] = {}
         self.timer_lists: TimerLists | None = None
-        """The voice_timer_list platform's lists, kept to where the satellites are."""
+        """The timer_list platform's lists, kept to where the satellites are."""
         self.do_not_disturb: dict[str, Any] = {}
         """Each satellite's area's do not disturb switch (switch.py), by area id."""
         self.night_mode: dict[str, Any] = {}
@@ -138,11 +138,11 @@ class Satellites:
         info = satellite.device_info()
         device = devices.async_get_or_create(
             config_entry_id=self.entry.entry_id,
-            identifiers=info["identifiers"],
-            connections=info["connections"],
-            name=info["name"],
-            manufacturer=info["manufacturer"],
-            model=info["model"],
+            identifiers=info.identifiers,
+            connections=info.connections,
+            name=info.name,
+            manufacturer=info.manufacturer,
+            model=info.model,
         )
         if first and device.area_id is None and satellite.mac:
             # Start where the same hardware already is; from here on the
@@ -161,7 +161,7 @@ class Satellites:
             if entry.entry_id == self.entry.entry_id:
                 continue
             for device in dr.async_entries_for_config_entry(devices, entry.entry_id):
-                if self.entry.entry_id not in device.config_entries and (CONNECTION_NETWORK_MAC, mac) in device.connections:
+                if (CONNECTION_NETWORK_MAC, mac) in device.connections:
                     return device
         return None
 

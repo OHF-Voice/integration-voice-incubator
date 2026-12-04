@@ -1,213 +1,71 @@
-"""Triggers for voice_incubator's timer lists: voice_incubator.timer_finished and the rest.
+"""voice_incubator.timer_finished and the rest, for a release.
 
-Ported from the timer_list branch; they target voice_timer_list entities.
+The timer lists are Home Assistant's own timer_list entities now, and its
+``timer_list.timer_*`` triggers follow them. These are those triggers under
+their old names. A target written for the old lists
+(``voice_timer_list.kitchen_timers``) is read as the new one
+(``timer_list.kitchen_timers``), which keeps its object id (timer_list.migrate).
+They go in a later release: automations should use ``timer_list.timer_*``.
 """
 
-from collections.abc import Callable
-from functools import partial
-from typing import TYPE_CHECKING, Any, cast, override
+from __future__ import annotations
 
-import voluptuous as vol
+import logging
+from typing import Any, override
 
-from homeassistant.const import ATTR_ENTITY_ID, CONF_OPTIONS, CONF_TARGET
-from homeassistant.core import (
-    CALLBACK_TYPE,
-    Event,
-    EventStateChangedData,
-    HomeAssistant,
-    callback,
-    split_entity_id,
-)
-from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers.event import async_track_state_change_event
-from homeassistant.helpers.target import TargetEntityChangeTracker, TargetSelection
-from homeassistant.helpers.trigger import (
-    Trigger,
-    TriggerActionRunner,
-    TriggerConfig,
-    TriggerNotTriggeredReporter,
-)
+from homeassistant.components.timer_list import DOMAIN as TIMER_LIST_DOMAIN
+from homeassistant.components.timer_list.trigger import TRIGGERS as TIMER_LIST_TRIGGERS
+from homeassistant.const import ATTR_ENTITY_ID, CONF_TARGET
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.trigger import Trigger
 from homeassistant.helpers.typing import ConfigType
-from homeassistant.util import dt as dt_util
 
-from .timer_list import TimerListEvent, entity_became_available, timer_to_dict
-from .timer_list_const import ATTR_DELTA, ATTR_TIMER, DATA_COMPONENT, DOMAIN, TimerListEventType
+from .timer_list import OLD_DOMAIN
 
-TRIGGER_SCHEMA = vol.Schema(
-    {
-        vol.Required(CONF_TARGET): cv.TARGET_FIELDS,
-        vol.Required(CONF_OPTIONS, default={}): {},
-    }
-)
+_LOGGER = logging.getLogger(__name__)
+_warned: set[str] = set()
 
 
-class TimerEventListener(TargetEntityChangeTracker):
-    """Subscribe to timer change events for the targeted timer list entities."""
-
-    def __init__(
-        self,
-        hass: HomeAssistant,
-        target_selection: TargetSelection,
-        listener: Callable[[str, TimerListEvent], None],
-    ) -> None:
-        """Initialize the listener."""
-
-        def entity_filter(entities: set[str]) -> set[str]:
-            return {
-                entity_id
-                for entity_id in entities
-                if split_entity_id(entity_id)[0] == DOMAIN
-            }
-
-        super().__init__(hass, target_selection, entity_filter)
-        self._listener = listener
-        self._unsubscribe_listeners: list[CALLBACK_TYPE] = []
-        self._state_change_unsub: CALLBACK_TYPE | None = None
-
-    @override
-    @callback
-    def _handle_entities_update(self, tracked_entities: set[str]) -> None:
-        """Resubscribe when the set of tracked entities changes."""
-        for unsub in self._unsubscribe_listeners:
-            unsub()
-        self._unsubscribe_listeners = []
-
-        component = self._hass.data[DATA_COMPONENT]
-        for entity_id in tracked_entities:
-            if (entity := component.get_entity(entity_id)) is None:
-                continue
-            self._unsubscribe_listeners.append(
-                entity.async_subscribe_updates(partial(self._listener, entity_id))
-            )
-
-        if self._state_change_unsub:
-            self._state_change_unsub()
-            self._state_change_unsub = None
-        if tracked_entities:
-            self._state_change_unsub = async_track_state_change_event(
-                self._hass, tracked_entities, self._async_entity_state_changed
-            )
-
-    @callback
-    def _async_entity_state_changed(self, event: Event[EventStateChangedData]) -> None:
-        """Resubscribe when a targeted entity becomes available.
-
-        Covers a list added after this trigger, whose registry entry exists
-        before the component can resolve the entity, and a reloaded config
-        entry, which swaps in a new entity object while leaving the registry
-        entry alone: nothing else would tell us the subscriptions above now
-        point at a discarded object.
-        """
-        if entity_became_available(event):
-            self._handle_target_update()
-
-    @override
-    @callback
-    def _unsubscribe(self) -> None:
-        """Unsubscribe from all events."""
-        super()._unsubscribe()
-        for unsub in self._unsubscribe_listeners:
-            unsub()
-        self._unsubscribe_listeners = []
-        if self._state_change_unsub:
-            self._state_change_unsub()
-            self._state_change_unsub = None
+def _new_entity_id(entity_id: Any) -> Any:
+    if isinstance(entity_id, str) and entity_id.startswith(f"{OLD_DOMAIN}."):
+        return f"{TIMER_LIST_DOMAIN}.{entity_id.split('.', 1)[1]}"
+    return entity_id
 
 
-class TimerEventTrigger(Trigger):
-    """Trigger that fires on a specific timer change event type."""
-
-    _event_type: TimerListEventType
-
-    @override
-    @classmethod
-    async def async_validate_config(
-        cls, hass: HomeAssistant, config: ConfigType
-    ) -> ConfigType:
-        """Validate config."""
-        return cast(ConfigType, TRIGGER_SCHEMA(config))
-
-    def __init__(self, hass: HomeAssistant, config: TriggerConfig) -> None:
-        """Initialize the trigger."""
-        super().__init__(hass, config)
-        if TYPE_CHECKING:
-            assert config.target is not None
-        self._target = config.target
-
-    @override
-    async def async_attach_runner(
-        self,
-        run_action: TriggerActionRunner,
-        did_not_trigger: TriggerNotTriggeredReporter | None = None,
-    ) -> CALLBACK_TYPE:
-        """Attach the trigger to an action runner."""
-        target_selection = TargetSelection(self._target)
-        if not target_selection.has_any_target:
-            raise HomeAssistantError(f"No target defined in {self._target}")
-
-        @callback
-        def handle_event(entity_id: str, event: TimerListEvent) -> None:
-            if event.event_type != self._event_type:
-                return
-            variables: dict[str, Any] = {
-                ATTR_ENTITY_ID: entity_id,
-                ATTR_TIMER: timer_to_dict(event.item, dt_util.utcnow()),
-            }
-            if event.delta is not None:
-                variables[ATTR_DELTA] = event.delta.total_seconds()
-            run_action(variables, f"timer {self._event_type.value} on {entity_id}")
-
-        listener = TimerEventListener(self._hass, target_selection, handle_event)
-        return await listener.async_setup()
+def new_target(config: ConfigType) -> ConfigType:
+    """The trigger's config with any old timer list in its target as the new one."""
+    target = config.get(CONF_TARGET)
+    if not isinstance(target, dict) or ATTR_ENTITY_ID not in target:
+        return config
+    entity_ids = target[ATTR_ENTITY_ID]
+    if isinstance(entity_ids, str):
+        entity_ids = [e.strip() for e in entity_ids.split(",")]
+    return {**config, CONF_TARGET: {**target, ATTR_ENTITY_ID: [_new_entity_id(e) for e in entity_ids]}}
 
 
-class TimerCreatedTrigger(TimerEventTrigger):
-    """Trigger when a timer is created."""
+def _old_name(name: str, trigger: type[Trigger]) -> type[Trigger]:
+    class OldName(trigger):  # type: ignore[valid-type,misc]
+        @override
+        @classmethod
+        async def async_validate_config(cls, hass: HomeAssistant, config: ConfigType) -> ConfigType:
+            if name not in _warned:
+                _warned.add(name)
+                _LOGGER.warning(
+                    "The voice_incubator.%s trigger is now Home Assistant's %s.%s; "
+                    "the old name goes in a later release",
+                    name,
+                    TIMER_LIST_DOMAIN,
+                    name,
+                )
+            return await super().async_validate_config(hass, new_target(config))
 
-    _event_type = TimerListEventType.CREATED
-
-
-class TimerPausedTrigger(TimerEventTrigger):
-    """Trigger when a timer is paused."""
-
-    _event_type = TimerListEventType.PAUSED
-
-
-class TimerUnpausedTrigger(TimerEventTrigger):
-    """Trigger when a timer is resumed."""
-
-    _event_type = TimerListEventType.UNPAUSED
-
-
-class TimerTimeChangedTrigger(TimerEventTrigger):
-    """Trigger when time is added to or subtracted from a timer."""
-
-    _event_type = TimerListEventType.TIME_CHANGED
+    OldName.__name__ = OldName.__qualname__ = trigger.__name__
+    return OldName
 
 
-class TimerFinishedTrigger(TimerEventTrigger):
-    """Trigger when a timer finishes."""
-
-    _event_type = TimerListEventType.FINISHED
-
-
-class TimerCancelledTrigger(TimerEventTrigger):
-    """Trigger when a timer is cancelled."""
-
-    _event_type = TimerListEventType.CANCELLED
-
-
-TRIGGERS: dict[str, type[Trigger]] = {
-    "timer_created": TimerCreatedTrigger,
-    "timer_paused": TimerPausedTrigger,
-    "timer_unpaused": TimerUnpausedTrigger,
-    "timer_time_changed": TimerTimeChangedTrigger,
-    "timer_finished": TimerFinishedTrigger,
-    "timer_cancelled": TimerCancelledTrigger,
-}
+TRIGGERS: dict[str, type[Trigger]] = {name: _old_name(name, t) for name, t in TIMER_LIST_TRIGGERS.items()}
 
 
 async def async_get_triggers(hass: HomeAssistant) -> dict[str, type[Trigger]]:
-    """Return the triggers for timer lists."""
+    """The triggers, under their old names."""
     return TRIGGERS
