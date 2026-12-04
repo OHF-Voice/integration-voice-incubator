@@ -8,11 +8,17 @@ integrations, so a satellite that is also an ESPHome device is two devices;
 the new one starts in the ESPHome device's area and has its own from then on.
 Satellites are remembered across restarts, so their timer lists exist before
 the app reconnects.
+
+Each satellite also has a **Timer ringing** switch on its device (switch.py),
+as the Voice PE's own firmware has: the app says when a satellite starts and
+stops ringing (``voice_incubator/satellites/ringing``), and hears the switch
+turned on or off in Home Assistant (``voice_incubator/satellites/subscribe``).
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -21,6 +27,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
 from homeassistant.helpers.storage import Store
+from homeassistant.util.hass_dict import HassKey
 
 from .const import DOMAIN, MANUFACTURER, MODEL, STORAGE_KEY, STORAGE_VERSION
 from .music import music_player_for
@@ -29,6 +36,13 @@ if TYPE_CHECKING:
     from .voice_timer_list import TimerLists
 
 _MAC = re.compile(r"^[0-9a-f]{12}$")
+
+type AppListener = Callable[[dict[str, Any]], None]
+
+DATA_APP: HassKey[list[AppListener]] = HassKey(f"{DOMAIN}_app")
+"""The app's subscriptions (``voice_incubator/satellites/subscribe``): what
+Home Assistant asks of its satellites goes to each. Kept apart from the
+config entry, so a reload doesn't lose them."""
 
 type VoiceIncubatorConfigEntry = ConfigEntry[Satellites]
 
@@ -72,6 +86,11 @@ class Satellites:
         """Each satellite's area's do not disturb switch (switch.py), by area id."""
         self.night_mode: dict[str, Any] = {}
         """And its night mode switch."""
+        self.ringing: dict[str, Any] = {}
+        """Each satellite's Timer ringing switch (switch.py), by satellite id."""
+        self.on_added: Callable[[list[Satellite]], None] | None = None
+        """Told of satellites new since: the switch platform, which gives each
+        its Timer ringing switch."""
 
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
@@ -103,6 +122,8 @@ class Satellites:
                 changed = True
         for satellite in added:
             self._register_device(satellite, first=True)
+        if added and self.on_added is not None:
+            self.on_added(added)
         if self.timer_lists is not None:
             # As the satellites are now: a new one's, one moved since.
             await self.timer_lists.async_update()
@@ -159,6 +180,33 @@ class Satellites:
 
     @callback
     def async_remove(self, satellite_id: str) -> None:
-        """Forget a satellite whose device was removed from this integration."""
+        """Forget a satellite whose device was removed from this integration
+        (its entities go with the device)."""
+        self.ringing.pop(satellite_id, None)
         if self._satellites.pop(satellite_id, None) is not None:
             self._store.async_delay_save(self._data, 0)
+
+    # ------------------------------------------------------------ ringing
+
+    @callback
+    def ask_app(self, satellite_id: str, ring: bool) -> bool:
+        """Ask the app to ring the satellite, or to stop its ringing; False
+        when no app is listening."""
+        listeners = list(self.hass.data.get(DATA_APP, ()))
+        for listener in listeners:
+            listener({"type": "ring", "satellite": satellite_id, "on": ring})
+        return bool(listeners)
+
+    @callback
+    def set_ringing(self, satellite_id: str, ringing: bool) -> None:
+        """The app says the satellite is ringing, or has stopped: its switch
+        follows."""
+        switch = self.ringing.get(satellite_id)
+        if switch is not None:
+            switch.set_ringing(ringing)
+
+    @callback
+    def stop_all_ringing(self) -> None:
+        """No app is listening any more: nothing rings."""
+        for switch in self.ringing.values():
+            switch.set_ringing(False)

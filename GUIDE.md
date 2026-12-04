@@ -15,7 +15,9 @@ satellite:
   own from then on. Deleted while its satellite is away, the device stays
   deleted until the satellite connects again.
 - a **timer list** (`voice_timer_list.<satellite>_timers`) holding its
-  timers -- while it is in no area.
+  timers -- while it is in no area;
+- a **Timer ringing** switch (`switch.<satellite>_timer_ringing`), as the
+  Voice PE's own firmware has (see [Timers](#timers)).
 
 and each area a satellite is in a **timer list** every satellite there
 shares (`voice_timer_list.<area>_timers`, in the area), a **do not disturb** switch
@@ -736,6 +738,12 @@ instrument, says which it was ("The pizza timer is done."), and rings on
 until someone says **"stop"** -- the satellite listens for it while ringing
 -- or "Okay Nabu" anything, or presses the center button, or 15 minutes
 pass. Timers are held in memory by Home Assistant, so a restart loses them.
+
+The satellite's **Timer ringing** switch in Home Assistant is on while it
+rings (a timer, an alarm or a reminder). Turning it off stops the ringing,
+as "stop" would, on every satellite ringing the same timers. Turning it on
+rings the satellite as for a timer, with none to name: an automation can
+ring it.
 
 ### Alarms and reminders
 

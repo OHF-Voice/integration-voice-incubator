@@ -11,6 +11,9 @@
     }
   },
   "exceptions": {
+    "app_not_connected": {
+      "message": "The Voice Incubator app is not connected to Home Assistant."
+    },
     "timer_not_found": {
       "message": "Unable to find timer with id: {timer_id}"
     }

@@ -1,11 +1,13 @@
-"""The Voice Incubator integration: satellites as devices, their timer lists, and
-their areas' do not disturb switches."""
+"""The Voice Incubator integration: satellites as devices, their timer lists,
+their Timer ringing switches, and their areas' do not disturb switches."""
 
 from datetime import timedelta
 
+import pytest
 from freezegun.api import FrozenDateTimeFactory
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 from homeassistant.setup import async_setup_component
 
@@ -242,6 +244,10 @@ async def test_removing_the_device_forgets_the_satellite(
     )
     assert (await client.receive_json())["success"]
     assert entry.runtime_data.all() == []
+    # Its Timer ringing switch went with it.
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.kitchen_vpe_timer_ringing") is None
+    assert entry.runtime_data.ringing == {}
 
 
 async def test_satellite_comes_with_its_music_assistant_player(
@@ -370,8 +376,8 @@ async def test_do_not_disturb_and_night_mode_for_each_satellites_area(
     [satellite] = await _sync(client, [{"id": "manual", "name": "Desk"}])
     devices = dr.async_get(hass)
 
-    # A satellite in no area: no switch.
-    assert hass.states.async_entity_ids("switch") == []
+    # A satellite in no area: no area switch (its own Timer ringing only).
+    assert hass.states.async_entity_ids("switch") == ["switch.desk_timer_ringing"]
     assert await _do_not_disturb(client) == {}
     assert await _do_not_disturb(client, "night") == {}
 
@@ -403,3 +409,67 @@ async def test_do_not_disturb_and_night_mode_for_each_satellites_area(
     await hass.async_block_till_done()
     assert hass.states.get(switch) is None and hass.states.get(night) is None
     assert await _do_not_disturb(client) == {} and await _do_not_disturb(client, "night") == {}
+
+
+async def _ringing(client, satellite_id: str, ringing: bool) -> None:
+    await client.send_json_auto_id({"type": "voice_incubator/satellites/ringing", "satellite": satellite_id, "ringing": ringing})
+    assert (await client.receive_json())["success"]
+
+
+async def test_timer_ringing_switch(hass: HomeAssistant, hass_ws_client: WebSocketGenerator) -> None:
+    entry = await _setup(hass)
+    app = await hass_ws_client(hass)
+    [satellite] = await _sync(app, [{"id": MAC, "name": "Kitchen VPE"}])
+    await hass.async_block_till_done()
+
+    # On the satellite's device, off.
+    switch = "switch.kitchen_vpe_timer_ringing"
+    state = hass.states.get(switch)
+    assert state.state == "off"
+    assert state.attributes["friendly_name"] == "Kitchen VPE Timer ringing"
+    assert state.attributes["icon"] == "mdi:timer-alert"
+    assert er.async_get(hass).async_get(switch).device_id == satellite["device_id"]
+
+    # No app listening: nothing to ring it.
+    with pytest.raises(HomeAssistantError, match="not connected"):
+        await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    assert hass.states.get(switch).state == "off"
+
+    await app.send_json_auto_id({"type": "voice_incubator/satellites/subscribe"})
+    subscribed = await app.receive_json()
+    assert subscribed["success"]
+
+    # Turned on: the app is asked to ring it, and it is on once the app says it rings.
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    event = await app.receive_json()
+    assert event["id"] == subscribed["id"] and event["event"] == {"type": "ring", "satellite": MAC, "on": True}
+    assert hass.states.get(switch).state == "off"
+    await _ringing(app, MAC, True)
+    assert hass.states.get(switch).state == "on"
+
+    # Turned off: the app is asked to stop, and it is off at once.
+    await hass.services.async_call("switch", "turn_off", {"entity_id": switch}, blocking=True)
+    assert (await app.receive_json())["event"] == {"type": "ring", "satellite": MAC, "on": False}
+    assert hass.states.get(switch).state == "off"
+
+    # A timer rings, then stops ("stop", the button, rung out): the switch follows.
+    await _ringing(app, MAC, True)
+    assert hass.states.get(switch).state == "on"
+    await _ringing(app, MAC, False)
+    assert hass.states.get(switch).state == "off"
+    await _ringing(app, "unknown", True)  # a satellite it doesn't have: nothing
+
+    # Still there after a reload, off; the app's subscription outlives it.
+    await _ringing(app, MAC, True)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "off"
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    assert (await app.receive_json())["event"] == {"type": "ring", "satellite": MAC, "on": True}
+
+    # The app goes: nothing rings.
+    await _ringing(app, MAC, True)
+    assert hass.states.get(switch).state == "on"
+    await app.close()
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "off"
