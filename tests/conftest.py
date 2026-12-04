@@ -1,5 +1,6 @@
-"""Home Assistant's own test fixtures (pytest-homeassistant-custom-component),
-with this repository's integration loadable.
+"""Home Assistant's own test fixtures (pytest-homeassistant, the release
+matching the Home Assistant the integration needs), with this repository's
+integration loadable.
 
     uv venv -p 3.14 && uv pip install -r requirements_test.txt && .venv/bin/pytest
 """
@@ -9,6 +10,13 @@ from pathlib import Path
 import pytest
 
 COMPONENTS = Path(__file__).resolve().parent.parent / "custom_components"
+
+
+@pytest.fixture
+def hass_config_dir(hass_tmp_config_dir: str) -> str:
+    """A configuration folder of its own for each test: the tts component
+    writes its cache there."""
+    return hass_tmp_config_dir
 
 
 @pytest.fixture(autouse=True)

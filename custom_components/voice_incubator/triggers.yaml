@@ -1,7 +1,7 @@
 .trigger_common: &trigger_common
   target:
     entity:
-      domain: voice_timer_list
+      domain: timer_list
 
 timer_created: *trigger_common
 timer_paused: *trigger_common

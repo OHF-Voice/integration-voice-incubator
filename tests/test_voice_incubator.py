@@ -1,16 +1,18 @@
-"""The Voice Incubator integration: satellites as devices, their timer lists, and
-their areas' do not disturb switches."""
+"""The Voice Incubator integration: satellites as devices, their timer lists,
+their Timer ringing switches, and their areas' do not disturb switches."""
 
 from datetime import timedelta
 
+import pytest
 from freezegun.api import FrozenDateTimeFactory
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 from homeassistant.setup import async_setup_component
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
-from pytest_homeassistant_custom_component.typing import WebSocketGenerator
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
+from pytest_homeassistant.typing import WebSocketGenerator
 
 MAC = "d83bdaa3d5f4"
 
@@ -41,6 +43,8 @@ async def test_config_flow_creates_one_entry(hass: HomeAssistant) -> None:
 async def test_satellite_starts_in_its_esphome_devices_area(
     hass: HomeAssistant, hass_ws_client: WebSocketGenerator
 ) -> None:
+    for name in ("Kitchen", "Office", "Bedroom"):
+        ar.async_get(hass).async_create(name)
     devices = dr.async_get(hass)
     esphome = MockConfigEntry(domain="esphome", title="Voice Incubator VPE")
     esphome.add_to_hass(hass)
@@ -60,7 +64,7 @@ async def test_satellite_starts_in_its_esphome_devices_area(
     assert satellite["device_id"] != existing.id
     assert satellite["area_id"] == "kitchen"
     assert satellite["device_name"] == "voice-incubator-vpe"
-    assert satellite["timer_list"] == "voice_timer_list.kitchen_timers"
+    assert satellite["timer_list"] == "timer_list.kitchen_timers"
     device = devices.async_get(satellite["device_id"])
     assert ("voice_incubator", MAC) in device.identifiers
     entity = er.async_get(hass).async_get(satellite["timer_list"])
@@ -73,9 +77,9 @@ async def test_satellite_starts_in_its_esphome_devices_area(
     assert satellite["area_id"] == "kitchen"
     devices.async_update_device(satellite["device_id"], area_id="bedroom")
     [satellite] = await _sync(client, [{"id": MAC, "name": "voice-incubator-vpe"}])
-    assert satellite["area_id"] == "bedroom" and satellite["timer_list"] == "voice_timer_list.bedroom_timers"
+    assert satellite["area_id"] == "bedroom" and satellite["timer_list"] == "timer_list.bedroom_timers"
     await hass.async_block_till_done()
-    assert hass.states.get("voice_timer_list.kitchen_timers") is None  # no satellite there now
+    assert hass.states.get("timer_list.kitchen_timers") is None  # no satellite there now
 
 
 async def test_an_areas_satellites_share_its_timer_list(
@@ -85,7 +89,7 @@ async def test_an_areas_satellites_share_its_timer_list(
     await _setup(hass)
     client = await hass_ws_client(hass)
     one, two = await _sync(client, [{"id": "one", "name": "Counter"}, {"id": "two", "name": "Table"}])
-    assert (one["timer_list"], two["timer_list"]) == ("voice_timer_list.counter_timers", "voice_timer_list.table_timers")
+    assert (one["timer_list"], two["timer_list"]) == ("timer_list.counter_timers", "timer_list.table_timers")
 
     # Both in the Kitchen: one list, in the area; their own are gone.
     devices = dr.async_get(hass)
@@ -93,28 +97,28 @@ async def test_an_areas_satellites_share_its_timer_list(
         devices.async_update_device(satellite["device_id"], area_id=kitchen.id)
     await hass.async_block_till_done()
     one, two = await _sync(client, [{"id": "one", "name": "Counter"}, {"id": "two", "name": "Table"}])
-    assert one["timer_list"] == two["timer_list"] == "voice_timer_list.kitchen_timers"
-    assert hass.states.get("voice_timer_list.counter_timers") is None
-    assert hass.states.get("voice_timer_list.table_timers") is None
-    assert er.async_get(hass).async_get("voice_timer_list.kitchen_timers").area_id == kitchen.id
+    assert one["timer_list"] == two["timer_list"] == "timer_list.kitchen_timers"
+    assert hass.states.get("timer_list.counter_timers") is None
+    assert hass.states.get("timer_list.table_timers") is None
+    assert er.async_get(hass).async_get("timer_list.kitchen_timers").area_id == kitchen.id
 
     # Renamed with the area.
     ar.async_get(hass).async_update(kitchen.id, name="Galley")
     await hass.async_block_till_done()
-    assert hass.states.get("voice_timer_list.kitchen_timers").attributes["friendly_name"] == "Galley timers"
+    assert hass.states.get("timer_list.kitchen_timers").attributes["friendly_name"] == "Galley timers"
 
     # One out of every area: its own again; the area's stays for the other.
     devices.async_update_device(two["device_id"], area_id=None)
     await hass.async_block_till_done()
     one, two = await _sync(client, [{"id": "one", "name": "Counter"}, {"id": "two", "name": "Table"}])
-    assert one["timer_list"] == "voice_timer_list.kitchen_timers"
-    assert two["timer_list"] == "voice_timer_list.table_timers"
+    assert one["timer_list"] == "timer_list.kitchen_timers"
+    assert two["timer_list"] == "timer_list.table_timers"
     # The last one out: the area's goes.
     devices.async_update_device(one["device_id"], area_id=None)
     await hass.async_block_till_done()
-    assert hass.states.get("voice_timer_list.kitchen_timers") is None
+    assert hass.states.get("timer_list.kitchen_timers") is None
     [one] = await _sync(client, [{"id": "one", "name": "Counter"}])
-    assert one["timer_list"] == "voice_timer_list.counter_timers"
+    assert one["timer_list"] == "timer_list.counter_timers"
 
 
 async def test_satellite_without_esphome_gets_its_own_device(
@@ -125,7 +129,7 @@ async def test_satellite_without_esphome_gets_its_own_device(
     [satellite] = await _sync(client, [{"id": "manual", "name": "Desk"}])
     device = dr.async_get(hass).async_get(satellite["device_id"])
     assert device.name == "Desk" and not device.connections
-    assert satellite["timer_list"] == "voice_timer_list.desk_timers"
+    assert satellite["timer_list"] == "timer_list.desk_timers"
 
 
 async def test_satellites_survive_a_restart(
@@ -140,9 +144,9 @@ async def test_satellites_survive_a_restart(
     await client.send_json_auto_id({"type": "voice_incubator/satellites/list"})
     msg = await client.receive_json()
     assert [s["timer_list"] for s in msg["result"]["satellites"]] == [
-        "voice_timer_list.kitchen_vpe_timers"
+        "timer_list.kitchen_vpe_timers"
     ]
-    assert hass.states.get("voice_timer_list.kitchen_vpe_timers") is not None
+    assert hass.states.get("timer_list.kitchen_vpe_timers") is not None
 
 
 async def test_timers_run_and_finish(
@@ -153,13 +157,13 @@ async def test_timers_run_and_finish(
     [satellite] = await _sync(client, [{"id": MAC, "name": "Kitchen VPE"}])
     entity_id = satellite["timer_list"]
 
-    await client.send_json_auto_id({"type": "voice_timer_list/item/subscribe", "entity_id": entity_id})
+    await client.send_json_auto_id({"type": "timer_list/item/subscribe", "entity_id": entity_id})
     assert (await client.receive_json())["success"]
     snapshot = await client.receive_json()
     assert snapshot["event"] == {"type": "timers", "timers": []}
 
     response = await hass.services.async_call(
-        "voice_timer_list",
+        "timer_list",
         "create_timer",
         {"entity_id": entity_id, "name": "pizza", "duration": {"minutes": 5}},
         blocking=True,
@@ -171,7 +175,7 @@ async def test_timers_run_and_finish(
     assert created["event"]["timer"]["name"] == "pizza"
     assert hass.states.get(entity_id).state == "1"
 
-    await client.send_json_auto_id({"type": "voice_timer_list/item/list", "entity_id": entity_id})
+    await client.send_json_auto_id({"type": "timer_list/item/list", "entity_id": entity_id})
     listed = await client.receive_json()
     [timer] = listed["result"]["timers"]
     assert timer["timer_id"] == timer_id and timer["created_duration"] == 300
@@ -189,33 +193,44 @@ async def test_finished_trigger(hass: HomeAssistant, hass_ws_client: WebSocketGe
     client = await hass_ws_client(hass)
     [satellite] = await _sync(client, [{"id": MAC, "name": "Kitchen VPE"}])
     entity_id = satellite["timer_list"]
+    # Home Assistant's own trigger; and, for a release, the old name, with the
+    # old list as its target.
     assert await async_setup_component(
         hass,
         "automation",
         {
-            "automation": {
-                "triggers": {"trigger": "voice_incubator.timer_finished", "target": {"entity_id": entity_id}},
-                "actions": {"event": "timer_done", "event_data": {"name": "{{ trigger.timer.name }}"}},
-            }
+            "automation": [
+                {
+                    "triggers": {"trigger": "timer_list.timer_finished", "target": {"entity_id": entity_id}},
+                    "actions": {"event": "timer_done", "event_data": {"name": "{{ trigger.timer.name }}"}},
+                },
+                {
+                    "triggers": {
+                        "trigger": "voice_incubator.timer_finished",
+                        "target": {"entity_id": "voice_timer_list.kitchen_vpe_timers"},
+                    },
+                    "actions": {"event": "timer_done", "event_data": {"name": "old {{ trigger.timer.name }}"}},
+                },
+            ]
         },
     )
     seen = []
     hass.bus.async_listen("timer_done", seen.append)
     response = await hass.services.async_call(
-        "voice_timer_list",
+        "timer_list",
         "create_timer",
         {"entity_id": entity_id, "name": "tea", "duration": {"seconds": 1}},
         blocking=True,
         return_response=True,
     )
     await hass.services.async_call(
-        "voice_timer_list",
+        "timer_list",
         "finish_timer",
         {"entity_id": entity_id, "timer_id": response[entity_id]["timer_id"]},
         blocking=True,
     )
     await hass.async_block_till_done()
-    assert [e.data["name"] for e in seen] == ["tea"]
+    assert sorted(e.data["name"] for e in seen) == ["old tea", "tea"]
 
 
 async def test_sync_needs_the_entry(hass: HomeAssistant, hass_ws_client: WebSocketGenerator) -> None:
@@ -242,6 +257,10 @@ async def test_removing_the_device_forgets_the_satellite(
     )
     assert (await client.receive_json())["success"]
     assert entry.runtime_data.all() == []
+    # Its Timer ringing switch went with it.
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.kitchen_vpe_timer_ringing") is None
+    assert entry.runtime_data.ringing == {}
 
 
 async def test_satellite_comes_with_its_music_assistant_player(
@@ -294,7 +313,7 @@ async def test_intents_act_on_what_is_exposed(hass: HomeAssistant, hass_ws_clien
     )
     from homeassistant.helpers import area_registry as ar  # pylint: disable=import-outside-toplevel
 
-    from pytest_homeassistant_custom_component.common import async_mock_service  # pylint: disable=import-outside-toplevel
+    from pytest_homeassistant.common import async_mock_service  # pylint: disable=import-outside-toplevel
 
     assert await async_setup_component(hass, "homeassistant", {})
     await _setup(hass)
@@ -370,8 +389,8 @@ async def test_do_not_disturb_and_night_mode_for_each_satellites_area(
     [satellite] = await _sync(client, [{"id": "manual", "name": "Desk"}])
     devices = dr.async_get(hass)
 
-    # A satellite in no area: no switch.
-    assert hass.states.async_entity_ids("switch") == []
+    # A satellite in no area: no area switch (its own Timer ringing only).
+    assert hass.states.async_entity_ids("switch") == ["switch.desk_timer_ringing"]
     assert await _do_not_disturb(client) == {}
     assert await _do_not_disturb(client, "night") == {}
 
@@ -403,3 +422,97 @@ async def test_do_not_disturb_and_night_mode_for_each_satellites_area(
     await hass.async_block_till_done()
     assert hass.states.get(switch) is None and hass.states.get(night) is None
     assert await _do_not_disturb(client) == {} and await _do_not_disturb(client, "night") == {}
+
+
+async def _ringing(client, satellite_id: str, ringing: bool) -> None:
+    await client.send_json_auto_id({"type": "voice_incubator/satellites/ringing", "satellite": satellite_id, "ringing": ringing})
+    assert (await client.receive_json())["success"]
+
+
+async def test_timer_ringing_switch(hass: HomeAssistant, hass_ws_client: WebSocketGenerator) -> None:
+    entry = await _setup(hass)
+    app = await hass_ws_client(hass)
+    [satellite] = await _sync(app, [{"id": MAC, "name": "Kitchen VPE"}])
+    await hass.async_block_till_done()
+
+    # On the satellite's device, off.
+    switch = "switch.kitchen_vpe_timer_ringing"
+    state = hass.states.get(switch)
+    assert state.state == "off"
+    assert state.attributes["friendly_name"] == "Kitchen VPE Timer ringing"
+    assert state.attributes["icon"] == "mdi:timer-alert"
+    assert er.async_get(hass).async_get(switch).device_id == satellite["device_id"]
+
+    # No app listening: nothing to ring it.
+    with pytest.raises(HomeAssistantError, match="not connected"):
+        await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    assert hass.states.get(switch).state == "off"
+
+    await app.send_json_auto_id({"type": "voice_incubator/satellites/subscribe"})
+    subscribed = await app.receive_json()
+    assert subscribed["success"]
+
+    # Turned on: the app is asked to ring it, and it is on once the app says it rings.
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    event = await app.receive_json()
+    assert event["id"] == subscribed["id"] and event["event"] == {"type": "ring", "satellite": MAC, "on": True}
+    assert hass.states.get(switch).state == "off"
+    await _ringing(app, MAC, True)
+    assert hass.states.get(switch).state == "on"
+
+    # Turned off: the app is asked to stop, and it is off at once.
+    await hass.services.async_call("switch", "turn_off", {"entity_id": switch}, blocking=True)
+    assert (await app.receive_json())["event"] == {"type": "ring", "satellite": MAC, "on": False}
+    assert hass.states.get(switch).state == "off"
+
+    # A timer rings, then stops ("stop", the button, rung out): the switch follows.
+    await _ringing(app, MAC, True)
+    assert hass.states.get(switch).state == "on"
+    await _ringing(app, MAC, False)
+    assert hass.states.get(switch).state == "off"
+    await _ringing(app, "unknown", True)  # a satellite it doesn't have: nothing
+
+    # Still there after a reload, off; the app's subscription outlives it.
+    await _ringing(app, MAC, True)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "off"
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    assert (await app.receive_json())["event"] == {"type": "ring", "satellite": MAC, "on": True}
+
+    # The app goes: nothing rings.
+    await _ringing(app, MAC, True)
+    assert hass.states.get(switch).state == "on"
+    await app.close()
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "off"
+
+
+async def test_old_timer_lists_move_to_home_assistants(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator
+) -> None:
+    kitchen = ar.async_get(hass).async_create("Kitchen")
+    entry = MockConfigEntry(domain="voice_incubator", title="Voice Incubator")
+    entry.add_to_hass(hass)
+    entities = er.async_get(hass)
+    # From before Home Assistant had timer lists: renamed by the user.
+    old = entities.async_get_or_create(
+        "voice_timer_list", "voice_incubator", "area_kitchen_timers", suggested_object_id="cooking", config_entry=entry
+    )
+    entities.async_update_entity(old.entity_id, name="Cooking timers", area_id=kitchen.id, aliases=["stove"])
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entities.async_get("voice_timer_list.cooking") is None
+    new = entities.async_get("timer_list.cooking")
+    assert new.unique_id == "area_kitchen_timers" and new.platform == "voice_incubator"
+    assert (new.name, new.area_id, new.aliases) == ("Cooking timers", kitchen.id, ["stove"])
+
+    # A satellite in the kitchen uses it, as it was.
+    client = await hass_ws_client(hass)
+    [satellite] = await _sync(client, [{"id": "manual", "name": "Desk"}])
+    dr.async_get(hass).async_update_device(satellite["device_id"], area_id=kitchen.id)
+    await hass.async_block_till_done()
+    [satellite] = await _sync(client, [{"id": "manual", "name": "Desk"}])
+    assert satellite["timer_list"] == "timer_list.cooking"
+    assert hass.states.get("timer_list.cooking").attributes["friendly_name"] == "Cooking timers"

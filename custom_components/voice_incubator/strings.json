@@ -11,34 +11,34 @@
     }
   },
   "exceptions": {
-    "timer_not_found": {
-      "message": "Unable to find timer with id: {timer_id}"
+    "app_not_connected": {
+      "message": "The Voice Incubator app is not connected to Home Assistant."
     }
   },
   "triggers": {
     "timer_cancelled": {
-      "description": "Triggers when a timer is cancelled on a timer list.",
-      "name": "Timer cancelled"
+      "description": "Triggers when a timer is cancelled on a timer list. Use the Timer list trigger instead: this one goes in a later release.",
+      "name": "Timer cancelled (old name)"
     },
     "timer_created": {
-      "description": "Triggers when a timer is created on a timer list.",
-      "name": "Timer created"
+      "description": "Triggers when a timer is created on a timer list. Use the Timer list trigger instead: this one goes in a later release.",
+      "name": "Timer created (old name)"
     },
     "timer_finished": {
-      "description": "Triggers when a timer finishes on a timer list.",
-      "name": "Timer finished"
+      "description": "Triggers when a timer finishes on a timer list. Use the Timer list trigger instead: this one goes in a later release.",
+      "name": "Timer finished (old name)"
     },
     "timer_paused": {
-      "description": "Triggers when a timer is paused on a timer list.",
-      "name": "Timer paused"
+      "description": "Triggers when a timer is paused on a timer list. Use the Timer list trigger instead: this one goes in a later release.",
+      "name": "Timer paused (old name)"
     },
     "timer_time_changed": {
-      "description": "Triggers when time is added to or subtracted from a timer on a timer list.",
-      "name": "Timer time changed"
+      "description": "Triggers when time is added to or subtracted from a timer on a timer list. Use the Timer list trigger instead: this one goes in a later release.",
+      "name": "Timer time changed (old name)"
     },
     "timer_unpaused": {
-      "description": "Triggers when a timer is resumed on a timer list.",
-      "name": "Timer resumed"
+      "description": "Triggers when a timer is resumed on a timer list. Use the Timer list trigger instead: this one goes in a later release.",
+      "name": "Timer resumed (old name)"
     }
   }
 }

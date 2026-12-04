@@ -1,23 +1,24 @@
 """Voice Incubator: the voice_incubator app's satellites, and their timers.
 
 The app registers each satellite it serves over the websocket API
-(``voice_incubator/satellites/sync``). Each becomes a device -- the satellite's
-ESPHome device when it has one, matched by MAC, so both share one area -- with a
-``voice_timer_list`` entity holding its timers. The app starts, matches and
-rings those timers; automations can follow them with the ``voice_incubator.timer_*``
-triggers.
+(``voice_incubator/satellites/sync``). Each becomes a device with its own area
+(at first its ESPHome device's, matched by MAC), and uses its area's timer list -- Home Assistant's ``timer_list`` entity --
+or, in no area, one of its own (timer_list.py). The app starts, matches and
+rings those timers; automations follow them with Home Assistant's
+``timer_list.timer_*`` triggers (``voice_incubator.timer_*`` too, for a
+release: trigger.py).
 
 Each satellite's player in Music Assistant -- its Sendspin client's, found by
 MAC in Music Assistant's own player data -- comes back with it.
-
-``voice_timer_list`` is the timer_list entity platform (not yet merged into
-Home Assistant), renamed so it cannot clash with it, and provided by this
-integration.
 
 The app runs Home Assistant's intents through it (``voice_incubator/intent/handle``)
 as Assist does -- only on entities exposed to Assist, unless the app names
 the device itself -- on behalf of a satellite, and reads which entities are
 exposed (``voice_incubator/exposed``) for the questions it answers itself.
+
+Each satellite has a Timer ringing switch (switch.py): the app says when it
+rings (``voice_incubator/satellites/ringing``), and hears the switch turned
+on or off (``voice_incubator/satellites/subscribe``) to ring it or stop it.
 
 Each area a satellite is in has a do not disturb switch and a night mode
 switch (switch.py); the app asks which are on (``voice_incubator/do_not_disturb``)
@@ -44,21 +45,21 @@ from homeassistant.helpers.device_registry import DeviceEntry
 from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN
-from .satellites import Satellites, VoiceIncubatorConfigEntry
+from .satellites import DATA_APP, Satellites, VoiceIncubatorConfigEntry
 from .streams import async_register as async_register_streams
 from .switch import describe as describe_switches
-from .timer_list import async_setup_timer_lists
-from .timer_list_const import DATA_COMPONENT
+from .timer_list import migrate as migrate_timer_lists
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-PLATFORMS = [Platform.SWITCH]
+PLATFORMS = [Platform.SWITCH, Platform.TIMER_LIST]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Set up the timer list entity component and the websocket API."""
-    await async_setup_timer_lists(hass, config)
+    """Set up the websocket API."""
     websocket_api.async_register_command(hass, websocket_sync_satellites)
     websocket_api.async_register_command(hass, websocket_list_satellites)
+    websocket_api.async_register_command(hass, websocket_subscribe_satellites)
+    websocket_api.async_register_command(hass, websocket_ringing)
     websocket_api.async_register_command(hass, websocket_handle_intent)
     websocket_api.async_register_command(hass, websocket_exposed)
     websocket_api.async_register_command(hass, websocket_do_not_disturb)
@@ -67,23 +68,18 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: VoiceIncubatorConfigEntry) -> bool:
-    """Set up the satellites, their timer lists and their areas' do not
-    disturb switches."""
+    """Set up the satellites, their timer lists and their switches."""
     satellites = Satellites(hass, entry)
     await satellites.async_load()
     entry.runtime_data = satellites
-    # Loads this integration's voice_timer_list platform for the entry.
-    if not await hass.data[DATA_COMPONENT].async_setup_entry(entry):
-        return False
+    migrate_timer_lists(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: VoiceIncubatorConfigEntry) -> bool:
     """Unload the timer lists (their timers are lost) and the switches."""
-    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        return False
-    return await hass.data[DATA_COMPONENT].async_unload_entry(entry)
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
 async def async_remove_config_entry_device(
@@ -137,6 +133,56 @@ def websocket_list_satellites(
     connection.send_result(
         msg["id"], {"satellites": [satellites.describe(s) for s in satellites.all()]}
     )
+
+
+@websocket_api.websocket_command({vol.Required("type"): "voice_incubator/satellites/subscribe"})
+@websocket_api.require_admin
+@callback
+def websocket_subscribe_satellites(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The app's: what Home Assistant asks of its satellites, as events --
+    ``{"type": "ring", "satellite": ..., "on": true}`` when a satellite's Timer
+    ringing switch is turned on (ring it), ``false`` when off (stop it).
+    When the last such subscription ends (the app is gone), nothing rings."""
+    listeners = hass.data.setdefault(DATA_APP, [])
+
+    @callback
+    def forward(event: dict[str, Any]) -> None:
+        connection.send_message(websocket_api.event_message(msg["id"], event))
+
+    @callback
+    def unsubscribe() -> None:
+        if forward in listeners:
+            listeners.remove(forward)
+        if not listeners and (satellites := _satellites(hass)) is not None:
+            satellites.stop_all_ringing()
+
+    listeners.append(forward)
+    connection.subscriptions[msg["id"]] = unsubscribe
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "voice_incubator/satellites/ringing",
+        vol.Required("satellite"): cv.string,
+        vol.Required("ringing"): cv.boolean,
+    }
+)
+@websocket_api.require_admin
+@callback
+def websocket_ringing(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The app says a satellite started ringing (a timer, an alarm, or its
+    switch turned on) or stopped: its Timer ringing switch follows."""
+    satellites = _satellites(hass)
+    if satellites is None:
+        connection.send_error(msg["id"], "not_loaded", "Voice Incubator is not set up")
+        return
+    satellites.set_ringing(msg["satellite"], msg["ringing"])
+    connection.send_result(msg["id"])
 
 
 ASSISTANT = "conversation"

@@ -1,4 +1,11 @@
-"""Each area a satellite is in has two switches.
+"""Each satellite has a **Timer ringing** switch, and each area a satellite
+is in has two switches.
+
+**Timer ringing** (on the satellite's device), as the Voice PE's own
+firmware has: on while a timer, an alarm or a reminder rings on the satellite
+(the app says so). Turned off in Home Assistant, the ringing stops, as "stop"
+or the center button would stop it -- on every satellite ringing the same
+timers. Turned on, the satellite rings as for a timer, with none to name.
 
 **Do not disturb**: on, the app keeps out what other areas send there:
 announcements, intercom calls, and music that would start or get louder (the
@@ -11,7 +18,7 @@ blink, a question or a confirmation is said quietly, and nothing comes in
 from other areas -- night mode is do not disturb too. Timers and alarms
 still ring.
 
-The areas are those of the satellites' devices: the switches come with the
+The areas are those of the satellites' devices: an area's switches come with the
 first satellite in an area and go with the last, and are renamed with their
 area. Each is in its area, and keeps its state across restarts.
 """
@@ -25,10 +32,12 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import STATE_ON
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from .satellites import VoiceIncubatorConfigEntry
+from .const import DOMAIN
+from .satellites import Satellite, Satellites, VoiceIncubatorConfigEntry
 
 
 @dataclass(frozen=True)
@@ -49,8 +58,20 @@ KINDS = (DO_NOT_DISTURB, NIGHT_MODE)
 async def async_setup_entry(
     hass: HomeAssistant, entry: VoiceIncubatorConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
-    """Each kind of switch for each satellite's area, now and as they change."""
+    """Each satellite's Timer ringing switch, and each kind of area switch
+    for each satellite's area: now, and as they change."""
     satellites = entry.runtime_data
+
+    @callback
+    def add_ringing(added: list[Satellite]) -> None:
+        new = [RingingSwitch(satellites, s) for s in added if s.id not in satellites.ringing]
+        for switch in new:
+            satellites.ringing[switch.satellite_id] = switch
+        if new:
+            async_add_entities(new)
+
+    satellites.on_added = add_ringing
+    add_ringing(satellites.all())
     kinds = {DO_NOT_DISTURB: satellites.do_not_disturb, NIGHT_MODE: satellites.night_mode}
 
     @callback
@@ -117,6 +138,41 @@ class AreaSwitch(SwitchEntity, RestoreEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:
         self._attr_is_on = False
         self.async_write_ha_state()
+
+
+class RingingSwitch(SwitchEntity):
+    """A satellite's Timer ringing: on while it rings; off stops it, on
+    rings it."""
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+    _attr_name = "Timer ringing"
+    _attr_icon = "mdi:timer-alert"
+
+    def __init__(self, satellites: Satellites, satellite: Satellite) -> None:
+        self.satellites = satellites
+        self.satellite_id = satellite.id
+        self._attr_unique_id = f"{satellite.id}_timer_ringing"
+        self._attr_device_info = satellite.device_info()
+        self._attr_is_on = False
+
+    @callback
+    def set_ringing(self, ringing: bool) -> None:
+        if self._attr_is_on == ringing:
+            return
+        self._attr_is_on = ringing
+        if self.hass is not None:
+            self.async_write_ha_state()
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Ring the satellite: on once the app says it rings."""
+        if not self.satellites.ask_app(self.satellite_id, ring=True):
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="app_not_connected")
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Stop the satellite's ringing (with no app, nothing rings)."""
+        self.satellites.ask_app(self.satellite_id, ring=False)
+        self.set_ringing(False)
 
 
 def describe(switches: dict[str, AreaSwitch]) -> dict[str, dict[str, Any]]:
