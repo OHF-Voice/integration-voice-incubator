@@ -16,11 +16,13 @@ as Assist does -- only on entities exposed to Assist, unless the app names
 the device itself -- on behalf of a satellite, and reads which entities are
 exposed (``voice_incubator/exposed``) for the questions it answers itself.
 
-Each satellite has a Timer ringing switch (switch.py): the app says when it
-rings (``voice_incubator/satellites/ringing``), and hears the switch turned
-on or off (``voice_incubator/satellites/subscribe``) to ring it or stop it.
+Each area a satellite is in has a Timer ringing switch, and a satellite in
+no area its own (switch.py): the app says when a satellite rings
+(``voice_incubator/satellites/ringing``), and hears the switch turned on or
+off (``voice_incubator/satellites/subscribe``) to ring its satellites or stop
+them.
 
-Each area a satellite is in has a do not disturb switch and a night mode
+Each area a satellite is in also has a do not disturb switch and a night mode
 switch (switch.py); the app asks which are on (``voice_incubator/do_not_disturb``)
 before sending an announcement, a call or music there, and follows the night
 mode switches' states to keep the satellites there dim and quiet.
@@ -142,8 +144,9 @@ def websocket_subscribe_satellites(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """The app's: what Home Assistant asks of its satellites, as events --
-    ``{"type": "ring", "satellite": ..., "on": true}`` when a satellite's Timer
-    ringing switch is turned on (ring it), ``false`` when off (stop it).
+    ``{"type": "ring", "satellite": ..., "on": true}`` for each satellite whose
+    Timer ringing switch (its area's, or its own) is turned on (ring it),
+    ``false`` when off (stop it).
     When the last such subscription ends (the app is gone), nothing rings."""
     listeners = hass.data.setdefault(DATA_APP, [])
 
@@ -176,7 +179,8 @@ def websocket_ringing(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """The app says a satellite started ringing (a timer, an alarm, or its
-    switch turned on) or stopped: its Timer ringing switch follows."""
+    switch turned on) or stopped: its Timer ringing switch (its area's, or its
+    own) follows."""
     satellites = _satellites(hass)
     if satellites is None:
         connection.send_error(msg["id"], "not_loaded", "Voice Incubator is not set up")

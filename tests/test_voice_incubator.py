@@ -1,5 +1,6 @@
 """The Voice Incubator integration: satellites as devices, their timer lists,
-their Timer ringing switches, and their areas' do not disturb switches."""
+their areas' Timer ringing, do not disturb and night mode switches, and the
+Timer ringing of a satellite in no area."""
 
 from datetime import timedelta
 
@@ -397,6 +398,9 @@ async def test_do_not_disturb_and_night_mode_for_each_satellites_area(
     # In an area: its switches, in the area, off.
     devices.async_update_device(satellite["device_id"], area_id=bedroom.id)
     await hass.async_block_till_done()
+    assert hass.states.async_entity_ids("switch") == [
+        "switch.bedroom_do_not_disturb", "switch.bedroom_night_mode", "switch.bedroom_timer_ringing"
+    ]
     switch, night = "switch.bedroom_do_not_disturb", "switch.bedroom_night_mode"
     for entity_id in (switch, night):
         assert hass.states.get(entity_id).state == "off"
@@ -486,6 +490,86 @@ async def test_timer_ringing_switch(hass: HomeAssistant, hass_ws_client: WebSock
     await app.close()
     await hass.async_block_till_done()
     assert hass.states.get(switch).state == "off"
+
+
+async def test_timer_ringing_switch_for_each_satellites_area(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator
+) -> None:
+    kitchen = ar.async_get(hass).async_create("Kitchen")
+    entities = er.async_get(hass)
+    entry = MockConfigEntry(domain="voice_incubator", title="Voice Incubator")
+    entry.add_to_hass(hass)
+    devices = dr.async_get(hass)
+    # From 0.3.0: a satellite in an area had its own.
+    device = devices.async_get_or_create(config_entry_id=entry.entry_id, identifiers={("voice_incubator", MAC)}, name="Kitchen VPE")
+    devices.async_update_device(device.id, area_id=kitchen.id)
+    entities.async_get_or_create("switch", "voice_incubator", f"{MAC}_timer_ringing", suggested_object_id="kitchen_vpe_timer_ringing", config_entry=entry, device_id=device.id)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    app = await hass_ws_client(hass)
+    first, second = await _sync(app, [{"id": MAC, "name": "Kitchen VPE"}, {"id": "manual", "name": "Desk"}])
+    await hass.async_block_till_done()
+    assert first["area_id"] == kitchen.id and second["area_id"] is None
+    # The satellite in the kitchen has the area's; its own from 0.3.0 is gone.
+    # The one in no area has its own.
+    switch = "switch.kitchen_timer_ringing"
+    assert entities.async_get("switch.kitchen_vpe_timer_ringing") is None
+    assert hass.states.get("switch.desk_timer_ringing").state == "off"
+    state = hass.states.get(switch)
+    assert state.state == "off" and state.attributes["friendly_name"] == "Kitchen timer ringing"
+    assert state.attributes["icon"] == "mdi:timer-alert"
+    assert entities.async_get(switch).area_id == kitchen.id and entities.async_get(switch).device_id is None
+
+    # The desk moves into the kitchen: one switch for both, its own gone.
+    devices.async_update_device(second["device_id"], area_id=kitchen.id)
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.desk_timer_ringing") is None
+    assert entry.runtime_data.ringing == {}
+
+    await app.send_json_auto_id({"type": "voice_incubator/satellites/subscribe"})
+    assert (await app.receive_json())["success"]
+
+    # On while either rings.
+    await _ringing(app, "manual", True)
+    assert hass.states.get(switch).state == "on"
+    await _ringing(app, MAC, True)
+    await _ringing(app, "manual", False)
+    assert hass.states.get(switch).state == "on"
+    await _ringing(app, MAC, False)
+    assert hass.states.get(switch).state == "off"
+
+    # Turned on: both ring; off: both stop, and it is off at once.
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    asked = [(await app.receive_json())["event"] for _ in range(2)]
+    assert sorted(asked, key=lambda e: e["satellite"]) == [
+        {"type": "ring", "satellite": MAC, "on": True},
+        {"type": "ring", "satellite": "manual", "on": True},
+    ]
+    await _ringing(app, MAC, True)
+    await _ringing(app, "manual", True)
+    await hass.services.async_call("switch", "turn_off", {"entity_id": switch}, blocking=True)
+    asked = [(await app.receive_json())["event"] for _ in range(2)]
+    assert {e["satellite"] for e in asked} == {MAC, "manual"} and not any(e["on"] for e in asked)
+    assert hass.states.get(switch).state == "off"
+
+    # Renamed with its area.
+    ar.async_get(hass).async_update(kitchen.id, name="Cookhouse")
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).attributes["friendly_name"] == "Cookhouse timer ringing"
+
+    # The desk leaves every area, ringing: its own is back, on.
+    await _ringing(app, "manual", True)
+    devices.async_update_device(second["device_id"], area_id=None)
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.desk_timer_ringing").state == "on"
+    assert hass.states.get(switch).state == "off"
+
+    # No satellite in the kitchen any more: its switch goes.
+    devices.async_update_device(first["device_id"], area_id=None)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch) is None
+    assert sorted(entry.runtime_data.ringing) == [MAC, "manual"]
 
 
 async def test_old_timer_lists_move_to_home_assistants(

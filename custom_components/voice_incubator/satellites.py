@@ -9,10 +9,12 @@ the new one starts in the ESPHome device's area and has its own from then on.
 Satellites are remembered across restarts, so their timer lists exist before
 the app reconnects.
 
-Each satellite also has a **Timer ringing** switch on its device (switch.py),
-as the Voice PE's own firmware has: the app says when a satellite starts and
-stops ringing (``voice_incubator/satellites/ringing``), and hears the switch
-turned on or off in Home Assistant (``voice_incubator/satellites/subscribe``).
+Each area a satellite is in has a **Timer ringing** switch (switch.py), as the
+Voice PE's own firmware has one -- every satellite there rings an area's
+timers alike -- and a satellite in no area has its own, on its device: the
+app says when a satellite starts and stops ringing
+(``voice_incubator/satellites/ringing``), and hears the switch turned on or
+off in Home Assistant (``voice_incubator/satellites/subscribe``).
 """
 
 from __future__ import annotations
@@ -87,10 +89,15 @@ class Satellites:
         self.night_mode: dict[str, Any] = {}
         """And its night mode switch."""
         self.ringing: dict[str, Any] = {}
-        """Each satellite's Timer ringing switch (switch.py), by satellite id."""
+        """Each satellite in no area's own Timer ringing switch (switch.py), by
+        satellite id."""
+        self.area_ringing: dict[str, Any] = {}
+        """Each satellite's area's Timer ringing switch, by area id."""
+        self.ringing_now: set[str] = set()
+        """The satellites (ids) the app says are ringing."""
         self.on_added: Callable[[list[Satellite]], None] | None = None
         """Told of satellites new since: the switch platform, which gives each
-        its Timer ringing switch."""
+        a Timer ringing switch (its area's, or its own)."""
 
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
@@ -99,6 +106,15 @@ class Satellites:
 
     def all(self) -> list[Satellite]:
         return list(self._satellites.values())
+
+    def area_of(self, satellite: Satellite) -> str | None:
+        """The area of the satellite's device."""
+        device = dr.async_get(self.hass).async_get_device_by_identifier((DOMAIN, satellite.id), self.entry.entry_id)
+        return device.area_id if device is not None else None
+
+    def in_area(self, area_id: str) -> list[str]:
+        """The satellites (ids) in the area."""
+        return sorted(s.id for s in self._satellites.values() if self.area_of(s) == area_id)
 
     def _data(self) -> dict[str, Any]:
         return {"satellites": {s.id: {"name": s.name} for s in self._satellites.values()}}
@@ -183,30 +199,48 @@ class Satellites:
         """Forget a satellite whose device was removed from this integration
         (its entities go with the device)."""
         self.ringing.pop(satellite_id, None)
+        self.ringing_now.discard(satellite_id)
         if self._satellites.pop(satellite_id, None) is not None:
             self._store.async_delay_save(self._data, 0)
 
     # ------------------------------------------------------------ ringing
 
     @callback
-    def ask_app(self, satellite_id: str, ring: bool) -> bool:
-        """Ask the app to ring the satellite, or to stop its ringing; False
+    def ask_app(self, satellite_ids: list[str], ring: bool) -> bool:
+        """Ask the app to ring the satellites, or to stop their ringing; False
         when no app is listening."""
         listeners = list(self.hass.data.get(DATA_APP, ()))
         for listener in listeners:
-            listener({"type": "ring", "satellite": satellite_id, "on": ring})
+            for satellite_id in satellite_ids:
+                listener({"type": "ring", "satellite": satellite_id, "on": ring})
         return bool(listeners)
 
     @callback
     def set_ringing(self, satellite_id: str, ringing: bool) -> None:
         """The app says the satellite is ringing, or has stopped: its switch
-        follows."""
-        switch = self.ringing.get(satellite_id)
-        if switch is not None:
-            switch.set_ringing(ringing)
+        (its area's, or its own) follows."""
+        if satellite_id not in self._satellites:
+            return
+        if ringing:
+            self.ringing_now.add(satellite_id)
+        else:
+            self.ringing_now.discard(satellite_id)
+        self.show_ringing()
+
+    @callback
+    def stopped(self, satellite_ids: list[str]) -> None:
+        """Asked to stop: off at once, without waiting for the app."""
+        self.ringing_now.difference_update(satellite_ids)
+        self.show_ringing()
 
     @callback
     def stop_all_ringing(self) -> None:
         """No app is listening any more: nothing rings."""
-        for switch in self.ringing.values():
-            switch.set_ringing(False)
+        self.ringing_now.clear()
+        self.show_ringing()
+
+    @callback
+    def show_ringing(self) -> None:
+        """Every Timer ringing switch as the satellites are now."""
+        for switch in (*self.ringing.values(), *self.area_ringing.values()):
+            switch.update_ringing()
