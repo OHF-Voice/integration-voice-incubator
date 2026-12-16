@@ -1149,9 +1149,10 @@ was heard, or empty). It waits, as an announcement does, for a call, a
 ringing timer or the intercom there to end. `preannounce: false` skips the
 chime; `timeout` (30 seconds) is how long to wait for a reply. It fails when
 the app isn't connected, the satellite's area is on do not disturb, the
-satellite is busy for over a minute, or a wake word is said instead of an
-answer. The device may be the satellite's own or its ESPHome device. It
-needs the Voice Incubator firmware.
+satellite is busy for over a minute, or a call starts on the satellite before
+it listens (its button while it asks). Once it listens, everything said is the
+answer, a wake word too. The device may be the satellite's own or its ESPHome
+device. It needs the Voice Incubator firmware.
 
 ## Repeat that
 
