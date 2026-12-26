@@ -2,14 +2,17 @@
 their areas' Timer ringing, do not disturb and night mode switches, and the
 Timer ringing of a satellite in no area."""
 
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 from freezegun.api import FrozenDateTimeFactory
 
-from homeassistant.core import HomeAssistant
+from homeassistant.components.intent.llm import async_get_tools
+from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+from homeassistant.helpers.llm import LLM_API_ASSIST, LLMContext, ToolInput
 from homeassistant.setup import async_setup_component
 
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
@@ -69,7 +72,7 @@ async def test_satellite_starts_in_its_esphome_devices_area(
     device = devices.async_get(satellite["device_id"])
     assert ("voice_incubator", MAC) in device.identifiers
     entity = er.async_get(hass).async_get(satellite["timer_list"])
-    assert entity.device_id is None and entity.area_id == "kitchen"
+    assert entity.device_id == satellite["device_id"] and entity.area_id == "kitchen"
     assert hass.states.get(satellite["timer_list"]).state == "0"
 
     # From then on the areas are separate.
@@ -599,4 +602,86 @@ async def test_old_timer_lists_move_to_home_assistants(
     await hass.async_block_till_done()
     [satellite] = await _sync(client, [{"id": "manual", "name": "Desk"}])
     assert satellite["timer_list"] == "timer_list.cooking"
-    assert hass.states.get("timer_list.cooking").attributes["friendly_name"] == "Cooking timers"
+    # HA prefixes the displayed name with the device. The user's name stays intact.
+    assert entities.async_get("timer_list.cooking").name == "Cooking timers"
+    assert hass.states.get("timer_list.cooking").attributes["friendly_name"] == "Desk Cooking timers"
+
+
+async def test_assist_starts_timer_on_area_list(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator, freezer: FrozenDateTimeFactory
+) -> None:
+    """The timer tool offered to a satellite starts a timer the app hears finish."""
+    kitchen = ar.async_get(hass).async_create("Kitchen")
+    await _setup(hass)
+    client = await hass_ws_client(hass)
+    [satellite] = await _sync(client, [{"id": "one", "name": "Counter"}])
+    device_id = satellite["device_id"]
+    dr.async_get(hass).async_update_device(device_id, area_id=kitchen.id)
+    await hass.async_block_till_done()
+    [satellite] = await _sync(client, [{"id": "one", "name": "Counter"}])
+    entity_id = satellite["timer_list"]
+    assert entity_id == "timer_list.kitchen_timers"
+
+    context = LLMContext(
+        platform="test", context=Context(), language="en", assistant="conversation", device_id=device_id
+    )
+    tools = async_get_tools(hass, context, LLM_API_ASSIST)
+    assert tools is not None
+    by_name = {tool.name: tool for tool in tools.tools}
+    assert "intent__HassStartTimer" in by_name
+    assert "intent__HassTimerStatus" in by_name
+    assert "This device is not able to start timers" not in (tools.prompt or "")
+    anonymous = async_get_tools(hass, replace(context, device_id=None), LLM_API_ASSIST)
+    assert anonymous is not None
+    assert "intent__HassStartTimer" not in {t.name for t in anonymous.tools}
+
+    await client.send_json_auto_id({"type": "timer_list/item/subscribe", "entity_id": entity_id})
+    assert (await client.receive_json())["success"]
+    assert (await client.receive_json())["event"]["timers"] == []
+    tool = by_name["intent__HassStartTimer"]
+    await tool.async_call(hass, ToolInput(tool.name, {"seconds": 10, "name": "tea"}), context)
+    event = (await client.receive_json())["event"]
+    assert event["event_type"] == "created"
+    assert event["timer"]["name"] == "tea"
+    assert event["timer"]["created_duration"] == 10
+    freezer.tick(timedelta(seconds=11))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert (await client.receive_json())["event"]["event_type"] == "finished"
+
+
+async def test_area_list_keeps_running_timers_when_shared(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator
+) -> None:
+    """A second satellite shares the same timers. The last one gets the link."""
+    kitchen = ar.async_get(hass).async_create("Kitchen")
+    entry = await _setup(hass)
+    client = await hass_ws_client(hass)
+    one, two = await _sync(client, [{"id": "one", "name": "Counter"}, {"id": "two", "name": "Table"}])
+    devices = dr.async_get(hass)
+    entities = er.async_get(hass)
+    devices.async_update_device(one["device_id"], area_id=kitchen.id)
+    await hass.async_block_till_done()
+    entity_id = "timer_list.kitchen_timers"
+    assert entities.async_get(entity_id).device_id == one["device_id"]
+    await hass.services.async_call(
+        "timer_list",
+        "create_timer",
+        {"entity_id": entity_id, "duration": {"minutes": 5}},
+        blocking=True,
+        return_response=True,
+    )
+    devices.async_update_device(two["device_id"], area_id=kitchen.id)
+    await hass.async_block_till_done()
+    assert entities.async_get(entity_id).device_id is None
+    assert hass.states.get(entity_id).state == "1"
+
+    devices.async_update_device(one["device_id"], area_id=None)
+    await hass.async_block_till_done()
+    assert entities.async_get(entity_id).device_id == two["device_id"]
+    assert hass.states.get(entity_id).state == "1"
+    assert hass.states.get("timer_list.counter_timers").state == "0"
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entities.async_get(entity_id).device_id == two["device_id"]

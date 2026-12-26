@@ -695,6 +695,13 @@ own: "Ask me to cancel all the timers on its own."
 
 ## Timers
 
+In an area with one satellite, Home Assistant can also offer its timer
+tools to a conversation agent using the Assist API. A timer started that
+way appears on the same list and rings the same satellite. If another
+satellite joins the area, the list stays shared and the app's timer
+commands still work. Assist needs a list on the calling device, so its
+timer tools are unavailable for that shared list.
+
 Add the commands from the library's **Timers and alarms** group. Timers belong to the
 satellite that set them: "set a pizza timer for ten minutes", "how long is
 left", "add two minutes to the pizza timer", "pause the timer", "cancel all

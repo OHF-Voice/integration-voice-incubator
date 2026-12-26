@@ -1,4 +1,5 @@
-pytest-homeassistant==2026.12.0
+# The shared Bluetooth fixture patches habluetooth.util.recover_adapter.
+pytest-homeassistant[bluetooth]==2026.12.0
 # Home Assistant imports music_assistant when the tests unload its entry.
 music-assistant-client==1.8.1
 # What Home Assistant's conversation and tts components need (the integration

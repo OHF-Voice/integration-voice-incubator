@@ -2,13 +2,13 @@
 memory) for each area a satellite is in -- every satellite there shares it --
 and one on each satellite in no area.
 
-An area's list is in the area, on no device ("Kitchen timers",
-``timer_list.kitchen_timers``); a satellite's own is on its device
-("Desk Timers"). They follow the satellites: one moved into an area uses
-the area's (its own goes, with any timer on it), one moved out of every area
-has its own again, and an area's list goes with the last satellite there,
-and is renamed with its area. Timers are held in memory: they do not
-survive a restart.
+An area's list ("Kitchen timers", ``timer_list.kitchen_timers``) is also
+on its satellite's device when there is just one. A satellite's own
+list is on its device ("Desk Timers"). They follow the satellites: one
+moved into an area uses the area's (its own goes, with any timer on it),
+one moved out of every area has its own again, and an area's list goes
+with the last satellite there, and is renamed with its area. Timers are
+held in memory: they do not survive a restart.
 
 Being Home Assistant's own timer lists, they show on its timers card, its
 timer_list.timer_* triggers follow them, and its Assist finds their timers
@@ -124,7 +124,11 @@ class TimerLists:
         async with self._lock:
             satellites = self.satellites.all()
             where = {s.id: self.area_of(s) for s in satellites}
-            areas = {a for a in where.values() if a}
+            members: dict[str, list[str]] = {}
+            for satellite_id, area_id in where.items():
+                if area_id is not None:
+                    members.setdefault(area_id, []).append(satellite_id)
+            areas = set(members)
             alone = {s.id: s for s in satellites if where[s.id] is None}
             names = ar.async_get(self.hass)
             entities = er.async_get(self.hass)
@@ -155,6 +159,24 @@ class TimerLists:
                     timer_list.rename(name_of(area_id))
             if added:
                 await self.platform.async_add_entities(added)
+
+            # Assist looks for a timer list on the calling device both when
+            # offering timer tools and when starting a timer. Link the existing
+            # list only while the area has one satellite. A shared list has no
+            # single owner. Keep the entity and its running timers either way.
+            devices = dr.async_get(self.hass)
+            for area_id, ids in members.items():
+                entity_id = entities.async_get_entity_id(TIMER_LIST_DOMAIN, DOMAIN, area_unique_id(area_id))
+                if entity_id is None or (entity := entities.async_get(entity_id)) is None:
+                    continue
+                device = None
+                if len(ids) == 1:
+                    device = devices.async_get_device_by_identifier(
+                        (DOMAIN, ids[0]), self.satellites.entry.entry_id
+                    )
+                device_id = device.id if device is not None else None
+                if entity.device_id != device_id:
+                    entities.async_update_entity(entity_id, device_id=device_id)
 
     def _remove(self, entity_id: str | None) -> None:
         entities = er.async_get(self.hass)
@@ -188,7 +210,7 @@ class AreaTimerList(InMemoryTimerListEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        # In its area: no device carries it there.
+        # Keep the area explicit even when the list is shared.
         if self.registry_entry is not None and self.registry_entry.area_id is None:
             er.async_get(self.hass).async_update_entity(self.entity_id, area_id=self.area)
 
